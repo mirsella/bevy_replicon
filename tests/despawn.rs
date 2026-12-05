@@ -1,4 +1,8 @@
-use bevy::{ecs::entity_disabling::Disabled, prelude::*, state::app::StatesPlugin};
+use bevy::{
+    ecs::{entity_disabling::Disabled, error::FallbackErrorHandler, resource::IsResource},
+    prelude::*,
+    state::app::StatesPlugin,
+};
 use bevy_replicon::{
     prelude::*,
     shared::server_entity_map::ServerEntityMap,
@@ -81,6 +85,51 @@ fn resource() {
     client_app.update();
 
     assert!(!client_app.world().contains_resource::<TestResource>());
+}
+
+#[test]
+fn resource_entity() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            RepliconPlugins.set(ServerPlugin::new(PostUpdate)),
+        ))
+        .replicate_resource::<TestResource>()
+        .finish();
+    }
+
+    // A deferred command targeting an already-despawned resource entity must fail the test.
+    client_app.insert_resource(FallbackErrorHandler(bevy::ecs::error::panic));
+    server_app.connect_client(&mut client_app);
+
+    let server = server_app.world_mut();
+    server.insert_resource(TestResource);
+    let resource_id = server.component_id::<TestResource>().unwrap();
+    let server_entity = server.resource_entities().get(resource_id).unwrap();
+
+    server_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    client_app.update();
+    server_app.exchange_with_client(&mut client_app);
+
+    let client = client_app.world();
+    let client_entity = client.resource::<ServerEntityMap>().to_client()[&server_entity];
+    assert!(client.contains_resource::<TestResource>());
+
+    let mut entity = server_app.world_mut().entity_mut(server_entity);
+    entity.remove::<IsResource>();
+    entity.despawn();
+
+    server_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    client_app.update();
+
+    let client = client_app.world();
+    assert!(!client.contains_resource::<TestResource>());
+    assert!(client.get_entity(client_entity).is_err());
 }
 
 #[test]
@@ -645,6 +694,22 @@ fn signature_removal_keeps_mapping() {
         entity_map.to_client().get(&server_entity),
         Some(&client_entity),
         "removing a signature should preserve the existing entity mapping"
+    );
+
+    // The removed signature must be reusable before the next receive.
+    let next_client_entity = client_app.world_mut().spawn(Signature::from(0)).id();
+    let server = server_app.world_mut();
+    server.entity_mut(server_entity).remove::<Signature>();
+    let next_server_entity = server.spawn((Replicated, Signature::from(0))).id();
+
+    server_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    client_app.update();
+
+    let entity_map = client_app.world().resource::<ServerEntityMap>();
+    assert_eq!(
+        entity_map.to_client().get(&next_server_entity),
+        Some(&next_client_entity)
     );
 }
 

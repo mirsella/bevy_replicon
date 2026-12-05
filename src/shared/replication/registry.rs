@@ -207,8 +207,8 @@ pub type DespawnFn = fn(&DespawnCtx, EntityWorldMut);
 
 /// Default entity despawn function.
 ///
-/// Removes [`IsResource`] first: despawning a resource entity makes Bevy warn,
-/// and the removal its hook queues fails on the despawned entity.
+/// Removes [`IsResource`] first so Bevy can unregister the resource and remove
+/// its value while the entity still exists.
 pub fn despawn(_ctx: &DespawnCtx, mut entity: EntityWorldMut) {
     entity.remove::<IsResource>();
     entity.despawn();
