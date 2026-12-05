@@ -599,12 +599,10 @@ fn apply_entity_mapping(
     Ok(())
 }
 
-/// Updates resources that are removed from the world for entities from
-/// [`ReplicatedDespawns`] and [`SignatureRemovals`].
+/// Clears state for despawned entities and signatures removed during receive.
 fn cleanup_despawns(world: &mut World, params: &mut ReceiveParams) {
     for client_entity in world.resource_mut::<ReplicatedDespawns>().drain(..) {
         params.entity_map.remove_by_client(client_entity);
-        params.signature_map.remove(client_entity);
         params.storage.entities.remove(&client_entity);
     }
     cleanup_signature_removals(world, params.signature_map);
@@ -1181,12 +1179,8 @@ pub(crate) struct BufferedMutations(Vec<BufferedMutate>);
 
 /// Entities that were despawned during replication message processing.
 ///
-///
-/// When despawns are applied from a message, resources like
-/// [`ServerEntityMap`] or [`SignatureMap`] are unavailable.
-///
-/// So despawns are collected into this resource and cleaned up
-/// after applying all despawns and at the end of receive.
+/// [`ServerEntityMap`] is temporarily removed during receive, so its entries
+/// are cleaned up after each despawn section and at the end of receive.
 #[derive(Resource, Default, Deref, DerefMut)]
 struct ReplicatedDespawns(Vec<Entity>);
 
