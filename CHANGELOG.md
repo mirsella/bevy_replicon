@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Mighty Minions backports from upstream 0.45.0 through 0.45.8, retaining Bevy 0.19 and the 0.44.3 wire format. Archetype invalidation uses the lifecycle archetype metadata already backported in the Mighty Minions Bevy fork.
+Mighty Minions backports from upstream 0.45.0 through 0.45.10, retaining Bevy 0.19 and the 0.44.3 wire format. Archetype invalidation uses the lifecycle archetype metadata already backported in the Mighty Minions Bevy fork.
 
 ### Fixed
 
+- Don't panic when an unmatched entity's signature is removed by a client observer or recursive despawn during replication.
+- Unregister replicated resource entities before despawning them on the client to avoid Bevy warnings and command errors.
 - Don't lose acknowledged mutations that were buffered while waiting for their update message.
 - Ask for serde's `derive` feature directly. Postcard 1.2.0 no longer enables it, which breaks builds when no other crate enables it.
 - Include deprioritized mutations in reliable updates when the same entity has a component insertion or removal.
