@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Mighty Minions backports from upstream 0.45.0 through 0.45.10, retaining Bevy 0.19 and the 0.44.3 wire format. Archetype invalidation uses the lifecycle archetype metadata already backported in the Mighty Minions Bevy fork.
+Mighty Minions backports from upstream 0.45.0 through 0.45.11, retaining Bevy 0.19 and the 0.44.3 wire format. Archetype invalidation uses the lifecycle archetype metadata already backported in the Mighty Minions Bevy fork.
 
 ### Fixed
 
@@ -27,6 +27,7 @@ Mighty Minions backports from upstream 0.45.0 through 0.45.10, retaining Bevy 0.
 
 ### Changed
 
+- Cache entity visibility per client during change collection.
 - Cache client component lookups during change collection.
 - Skip archetypes untouched by structural and visibility changes instead of falling back to a full pass when collecting changes.
 - Skip unchanged archetypes with no pending mutations when collecting changes.

@@ -34,11 +34,26 @@ fn replicate(c: &mut Criterion) {
             b.iter_custom(|iter| changes_send(iter, clients_count))
         });
         c.bench_function(&format!("mutations_send/{clients_count}_clients"), |b| {
-            b.iter_custom(|iter| mutations_send(iter, clients_count, BATCH_ENTITY_COUNT))
+            b.iter_custom(|iter| mutations_send(iter, clients_count, BATCH_ENTITY_COUNT, 1))
         });
         c.bench_function(
             &format!("mutations_visibility_send/{clients_count}_clients"),
-            |b| b.iter_custom(|iter| mutations_send(iter, clients_count, VISIBLE_ENTITY_COUNT)),
+            |b| b.iter_custom(|iter| mutations_send(iter, clients_count, VISIBLE_ENTITY_COUNT, 1)),
+        );
+        // Give each client a disjoint block. With 20 clients each entity is visible to one.
+        let sparse_visible_count = BATCH_ENTITY_COUNT / 20;
+        c.bench_function(
+            &format!("sparse_visibility_send/{clients_count}_clients"),
+            |b| {
+                b.iter_custom(|iter| {
+                    mutations_send(
+                        iter,
+                        clients_count,
+                        sparse_visible_count,
+                        sparse_visible_count,
+                    )
+                })
+            },
         );
         c.bench_function(&format!("idle_send/{clients_count}_clients"), |b| {
             b.iter_custom(|iter| world_send(iter, clients_count, 0))
@@ -102,7 +117,13 @@ fn changes_send(iter: u64, clients_count: usize) -> Duration {
     elapsed
 }
 
-fn mutations_send(iter: u64, clients_count: usize, visible_count: usize) -> Duration {
+/// `visibility_stride` shifts the window of hidden entities between consecutive clients.
+fn mutations_send(
+    iter: u64,
+    clients_count: usize,
+    visible_count: usize,
+    visibility_stride: usize,
+) -> Duration {
     assert!(visible_count <= BATCH_ENTITY_COUNT);
     let mut server_app = create_app();
     let mut client_apps = Vec::new();
@@ -139,12 +160,9 @@ fn mutations_send(iter: u64, clients_count: usize, visible_count: usize) -> Dura
                 .world_mut()
                 .get_mut::<ClientVisibility>(client)
                 .unwrap();
+            let start = client_index * visibility_stride;
             for offset in 0..BATCH_ENTITY_COUNT - visible_count {
-                visibility.set(
-                    entities[(client_index + offset) % BATCH_ENTITY_COUNT],
-                    bit,
-                    false,
-                );
+                visibility.set(entities[(start + offset) % BATCH_ENTITY_COUNT], bit, false);
             }
         }
     }
@@ -160,9 +178,9 @@ fn mutations_send(iter: u64, clients_count: usize, visible_count: usize) -> Dura
     }
 
     let mut elapsed = Duration::ZERO;
-    for _ in 0..iter {
+    for iteration in 0..iter {
         for mut component in query.iter_mut(server_app.world_mut()) {
-            component.x += 1.0;
+            component.x = (iteration + 1) as f32;
         }
 
         let instant = Instant::now();
@@ -176,6 +194,18 @@ fn mutations_send(iter: u64, clients_count: usize, visible_count: usize) -> Dura
             let mut remote = client_app.world_mut().query::<&Remote>();
             assert_eq!(remote.iter(client_app.world()).len(), visible_count);
         }
+    }
+
+    for client_app in &mut client_apps {
+        let mut positions = client_app
+            .world_mut()
+            .query_filtered::<&Position, With<Remote>>();
+        assert_eq!(positions.iter(client_app.world()).len(), visible_count);
+        assert!(
+            positions
+                .iter(client_app.world())
+                .all(|position| position.x == iter as f32)
+        );
     }
 
     elapsed
