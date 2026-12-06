@@ -36,7 +36,7 @@ use crate::{
     server::{
         replicated_archetypes::{ComponentMetadata, ReplicatedArchetypes},
         replication_messages::{mutations::MutationsSplit, serialized_data::ErasedComponent},
-        visibility::registry::FilterRegistry,
+        visibility::{filters_mask::FiltersMask, registry::FilterRegistry},
     },
     shared::{
         backend::channels::ClientChannel,
@@ -784,8 +784,7 @@ fn collect_changes(
     (archetypes, entities): (&Archetypes, &Entities),
     query: ReplicationQuery,
     (server_tick, change_tick): (Res<ServerTick>, Res<ServerChangeTick>),
-    registry: Res<ReplicationRegistry>,
-    filter_registry: Res<FilterRegistry>,
+    (registry, filter_registry): (Res<ReplicationRegistry>, Res<FilterRegistry>),
     type_registry: Res<AppTypeRegistry>,
     related_entities: Res<RelatedEntities>,
     rules: Res<ReplicationRules>,
@@ -796,6 +795,7 @@ fn collect_changes(
     mut removal_buffer: ResMut<RemovalBuffer>,
     (mut scan, full_snapshots): (ResMut<ReplicationScan>, Query<Ref<ReplicateFullState>>),
     mut clients_cache: Local<Vec<ReplicationClient<'static>>>,
+    mut visibility_cache: Local<Vec<EntityVisibility>>,
     mut clients_query: Query<(
         Entity,
         &mut Updates,
@@ -864,7 +864,20 @@ fn collect_changes(
 
             let mut entity_range = None;
             let entity_priority = query.get_priority(entity, archetype.table_id());
+            // Share visibility lookups with the component and tick bookkeeping loops below.
+            visibility_cache.clear();
+            visibility_cache.reserve(clients.len());
             for (_, updates, mutations, client_ticks, _, visibility) in &mut clients {
+                let mask = visibility.get(entity.id());
+                let hidden_lifetime = mask.hidden_entity_lifetime(&filter_registry);
+                visibility_cache.push(EntityVisibility {
+                    mask,
+                    hidden_lifetime,
+                });
+                if hidden_lifetime == Some(ScopeLifetime::WhileVisible) {
+                    continue;
+                }
+
                 updates.start_entity_changes();
                 mutations.start_entity();
 
@@ -876,10 +889,8 @@ fn collect_changes(
                             return false;
                         }
 
-                        let hidden_lifetime = visibility
-                            .get(entity.id())
-                            .hidden_component_lifetime(&filter_registry, component.component_index);
-                        hidden_lifetime.is_none()
+                        mask.hidden_component_lifetime(&filter_registry, component.component_index)
+                            .is_none()
                     })
                 {
                     let entity_range =
@@ -913,11 +924,15 @@ fn collect_changes(
                 };
 
                 let mut cached_component = None;
-                for (client, updates, mutations, client_ticks, priority_map, visibility) in
-                    &mut clients
+                for ((client, updates, mutations, client_ticks, priority_map, _), visibility) in
+                    clients.iter_mut().zip(&visibility_cache)
                 {
+                    if visibility.hidden_lifetime == Some(ScopeLifetime::WhileVisible) {
+                        continue;
+                    }
+
                     let hidden_lifetime = visibility
-                        .get(entity.id())
+                        .mask
                         .hidden_component_lifetime(&filter_registry, component_index);
                     if hidden_lifetime == Some(ScopeLifetime::WhileVisible) {
                         continue;
@@ -1015,10 +1030,11 @@ fn collect_changes(
                 }
             }
 
-            for (client, updates, mutations, ticks, _, visibility) in &mut clients {
-                let hidden_lifetime = visibility
-                    .get(entity.id())
-                    .hidden_entity_lifetime(&filter_registry);
+            for ((client, updates, mutations, ticks, _, _), visibility) in
+                clients.iter_mut().zip(&visibility_cache)
+            {
+                let hidden_lifetime = visibility.hidden_lifetime;
+
                 if hidden_lifetime == Some(ScopeLifetime::WhileVisible) {
                     continue;
                 }
@@ -1092,6 +1108,16 @@ type ReplicationClient<'w> = (
     Mut<'w, PriorityMap>,
     Mut<'w, ClientVisibility>,
 );
+
+/// Visibility for one client and entity during change collection.
+struct EntityVisibility {
+    /// Filter bits hidden from this client for the entity.
+    mask: FiltersMask,
+
+    /// Shortest lifetime that hides the entity for this client, or `None` if no entity-scope
+    /// filter hides it. `WhileVisible` lets collection skip the entire entity.
+    hidden_lifetime: Option<ScopeLifetime>,
+}
 
 /// Returns whether any client may need entity changes or tick bookkeeping.
 fn needs_replication(
