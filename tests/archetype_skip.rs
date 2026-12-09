@@ -664,6 +664,72 @@ fn empty() {
 }
 
 #[test]
+fn emptied_archetype_replicates_new_entity() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            RepliconPlugins.set(ServerPlugin::new(PostUpdate)),
+        ))
+        .replicate::<A>()
+        .finish();
+    }
+
+    server_app.connect_client(&mut client_app);
+
+    let first = server_app.world_mut().spawn((Replicated, A(7))).id();
+
+    for _ in 0..4 {
+        server_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        client_app.update();
+        server_app.exchange_with_client(&mut client_app);
+    }
+
+    // Leave the archetype with a mutation still pending, then empty it.
+    server_app.world_mut().get_mut::<A>(first).unwrap().0 = 11;
+    server_app.update();
+    let mut messages = server_app.world_mut().resource_mut::<ServerMessages>();
+    assert_eq!(messages.drain_sent().len(), 1);
+    server_app.world_mut().despawn(first);
+
+    // Idle ticks over the empty archetype.
+    for _ in 0..4 {
+        server_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        client_app.update();
+        server_app.exchange_with_client(&mut client_app);
+    }
+
+    let mut remote = client_app.world_mut().query::<&Remote>();
+    assert_eq!(remote.iter(client_app.world()).len(), 0);
+
+    // The same archetype receives a new entity.
+    let second = server_app.world_mut().spawn((Replicated, A(13))).id();
+
+    server_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    client_app.update();
+    server_app.exchange_with_client(&mut client_app);
+
+    let entity_map = client_app.world().resource::<ServerEntityMap>();
+    let client_entity = *entity_map.to_client().get(&second).unwrap();
+    assert_eq!(client_app.world().get::<A>(client_entity).unwrap().0, 13);
+
+    // Its later mutations replicate too.
+    server_app.world_mut().get_mut::<A>(second).unwrap().0 = 17;
+
+    server_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    client_app.update();
+
+    assert_eq!(client_app.world().get::<A>(client_entity).unwrap().0, 17);
+    assert_eq!(remote.iter(client_app.world()).len(), 1);
+}
+
+#[test]
 fn sparse_set_storage() {
     let mut server_app = App::new();
     let mut client_app = App::new();
