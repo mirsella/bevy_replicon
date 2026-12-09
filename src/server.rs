@@ -825,6 +825,13 @@ fn collect_changes(
         // SAFETY: all IDs from replicated archetypes obtained from real archetypes.
         let archetype = unsafe { archetypes.get(replicated_archetype.id).unwrap_unchecked() };
 
+        // Archetypes are never removed, so most replicated ones are empty after a few spawns.
+        // A pass over no entities would only clear the pending flag.
+        if archetype.is_empty() {
+            replicated_archetype.has_pending_replication = false;
+            continue;
+        }
+
         component_storages.clear();
         component_storages
             .extend(replicated_archetype.iter_components(archetype, &query, &registry));
