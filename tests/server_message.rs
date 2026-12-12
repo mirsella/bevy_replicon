@@ -153,6 +153,44 @@ fn without_plugins() {
 }
 
 #[test]
+fn idle_message_types_stay_unchanged() {
+    let mut app = App::new();
+    app.add_plugins((
+        TimePlugin,
+        StatesPlugin,
+        RepliconPlugins.set(ServerPlugin::new(PostUpdate)),
+    ))
+    .add_server_message::<Test>(Channel::Ordered)
+    .finish();
+
+    for _ in 0..3 {
+        app.update();
+    }
+    let changed = |app: &App| {
+        let world = app.world();
+        (
+            world
+                .get_resource_change_ticks::<Messages<Test>>()
+                .unwrap()
+                .changed,
+            world
+                .get_resource_change_ticks::<Messages<ToClients<Test>>>()
+                .unwrap()
+                .changed,
+        )
+    };
+    let before = changed(&app);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(
+        changed(&app),
+        before,
+        "local sending should leave message types with nothing queued untouched"
+    );
+}
+
+#[test]
 fn local_sending() {
     let mut app = App::new();
     app.add_plugins((
