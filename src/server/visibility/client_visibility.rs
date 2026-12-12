@@ -30,6 +30,9 @@ pub struct ClientVisibility {
     ///
     /// Their archetypes can't take the archetype fast path
     pub(crate) changed: EntityHashSet,
+
+    /// Whether any hidden filter bit was cleared since mappings were last collected.
+    pub(crate) regained: bool,
 }
 
 impl ClientVisibility {
@@ -155,6 +158,7 @@ impl ClientVisibility {
             if let Entry::Occupied(mut mask) = self.hidden.entry(entity) {
                 if mask.get().contains(bit) {
                     self.changed.insert(entity);
+                    self.regained = true;
                 }
                 mask.get_mut().remove(bit);
                 if mask.get().is_empty() {
