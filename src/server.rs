@@ -16,7 +16,7 @@ use bevy::{
         change_detection::{CheckChangeTicks, Tick},
         component::ComponentId,
         entity::{Entities, EntityHash, EntityHashMap},
-        entity_disabling::Disabled,
+        entity_disabling::{DefaultQueryFilters, Disabled},
         event::EntityComponentsTrigger,
         intern::Interned,
         schedule::ScheduleLabel,
@@ -148,6 +148,7 @@ impl Plugin for ServerPlugin {
             .init_resource::<ServerTick>()
             .init_resource::<ServerChangeTick>()
             .init_resource::<ReplicationScan>()
+            .init_resource::<MappingScan>()
             .init_resource::<ReplicatedArchetypes>()
             .init_resource::<ReplicationUserdata>()
             .init_resource::<MessageBuffer>()
@@ -172,6 +173,9 @@ impl Plugin for ServerPlugin {
             .add_observer(handle_disconnect)
             .add_observer(check_mutation_ticks)
             .add_observer(invalidate_scan::<Insert, (ClientTicks, ClientVisibility)>)
+            .add_observer(request_mappings::<Insert, Signature>)
+            .add_observer(request_mappings::<Insert, (Updates, ClientTicks, ClientVisibility)>)
+            .add_observer(request_signed_mappings)
             .add_observer(invalidate_scan::<Remove, (ClientTicks, ClientVisibility)>)
             // Bevy runs the `()` observers only on archetypes with a component observer, hence `Replicated`.
             .add_observer(invalidate_archetypes::<Insert, Replicated>)
@@ -246,6 +250,19 @@ impl Plugin for ServerPlugin {
             .flat_map(|rule| &rule.components)
             .map(|component| component.id)
             .collect();
+
+        // A client that stops being disabled joins the mapping queries again. Like `AllowDisabling`,
+        // this sees only the disabling components registered by now.
+        let disabling: Vec<_> = app
+            .world()
+            .get_resource::<DefaultQueryFilters>()
+            .map(|filters| filters.disabling_ids().collect())
+            .unwrap_or_default();
+        if !disabling.is_empty() {
+            let enable_observer = Observer::new(request_mappings::<Remove, ()>);
+            app.world_mut()
+                .spawn(enable_observer.with_components(disabling));
+        }
 
         // Removal observer without any components will trigger on any removal.
         if !replicated_ids.is_empty() {
@@ -323,6 +340,22 @@ fn check_mutation_ticks(
 /// Changes to client components require a full pass
 fn invalidate_scan<E: Event, B: Bundle>(_: On<E, B>, mut scan: ResMut<ReplicationScan>) {
     scan.invalidated = true;
+}
+
+/// Marks that a mapping may be due: an entity or a client joined the mapping queries.
+fn request_mappings<E: Event, B: Bundle>(_: On<E, B>, mut scan: ResMut<MappingScan>) {
+    scan.pending = true;
+}
+
+/// Marks that a mapping may be due when an entity with a signature starts replicating.
+fn request_signed_mappings(
+    insert: On<Insert, Replicated>,
+    signed: Query<(), With<Signature>>,
+    mut scan: ResMut<MappingScan>,
+) {
+    if signed.contains(insert.entity) {
+        scan.pending = true;
+    }
 }
 
 fn invalidate_archetypes<E, B: Bundle>(event: On<E, B>, mut scan: ResMut<ReplicationScan>)
@@ -457,6 +490,7 @@ fn prepare_messages(
 fn collect_mappings(
     despawn_buffer: Res<DespawnBuffer>,
     registry: Res<FilterRegistry>,
+    mut scan: ResMut<MappingScan>,
     mut serialized: ResMut<SerializedData>,
     entities: Query<(Entity, &Signature), With<Replicated>>,
     mut clients: Query<(
@@ -466,6 +500,16 @@ fn collect_mappings(
         &mut ClientVisibility,
     )>,
 ) -> Result<()> {
+    let mut regained = false;
+    let mut wrote = false;
+    for (.., mut visibility) in &mut clients {
+        regained |= mem::take(&mut visibility.regained);
+    }
+    if !scan.pending && !regained && !registry.is_changed() {
+        return Ok(());
+    }
+    scan.pending = false;
+
     for (entity, signature) in entities {
         let hash = signature.hash();
         let mut mapping_range = None;
@@ -481,6 +525,7 @@ fn collect_mappings(
                 let mapping_range =
                     serialized.write_cached_mapping(&mut mapping_range, entity, hash)?;
                 message.add_mapping(mapping_range);
+                wrote = true;
             }
         } else {
             for (client, mut message, ticks, visibility) in &mut clients {
@@ -489,9 +534,16 @@ fn collect_mappings(
                     let mapping_range =
                         serialized.write_cached_mapping(&mut mapping_range, entity, hash)?;
                     message.add_mapping(mapping_range);
+                    wrote = true;
                 }
             }
         }
+    }
+
+    // `should_send_mapping` stays true until `collect_changes` records the entity in
+    // `ClientTicks`, so look again next tick in case it didn't.
+    if wrote {
+        scan.pending = true;
     }
 
     Ok(())
@@ -1269,6 +1321,7 @@ fn reset(
     mut messages: ResMut<ServerMessages>,
     mut server_tick: ResMut<ServerTick>,
     mut scan: ResMut<ReplicationScan>,
+    mut mapping_scan: ResMut<MappingScan>,
     mut related_entities: ResMut<RelatedEntities>,
     clients: Query<Entity, With<ConnectedClient>>,
     mut message_buffer: ResMut<MessageBuffer>,
@@ -1277,6 +1330,7 @@ fn reset(
     *server_tick = Default::default();
     scan.last_tick = None;
     scan.invalidated = true;
+    mapping_scan.pending = true;
     message_buffer.clear();
     related_entities.clear();
     for client in &clients {
@@ -1325,6 +1379,27 @@ pub enum ServerSystems {
 /// Used to share the same tick in [`collect_changes`] and [`send_messages`].
 #[derive(Resource, Deref, DerefMut, Default)]
 struct ServerChangeTick(Tick);
+
+/// Whether [`collect_mappings`] has to look at every entity with a signature.
+///
+/// A mapping becomes due only when an entity with a signature or a client joins the mapping
+/// queries, or a client regains visibility of a hidden entity. In every other tick the previous
+/// pass already wrote every due mapping, so the pass would write nothing.
+///
+/// The pass also runs after a pass that wrote mappings, because [`should_send_mapping`] stays true
+/// until [`collect_changes`] records the entity in the client's [`ClientTicks`], and after a reset
+/// or a change to the visibility filters. These cost one pass each; none of them can make a
+/// mapping due on its own today.
+#[derive(Resource)]
+struct MappingScan {
+    pending: bool,
+}
+
+impl Default for MappingScan {
+    fn default() -> Self {
+        Self { pending: true }
+    }
+}
 
 /// Allows replication to skip archetypes with no changes or pending mutations.
 ///

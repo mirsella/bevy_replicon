@@ -234,6 +234,7 @@ pub(crate) struct ServerMessage {
     send_or_buffer: SendOrBufferFn,
     receive: ReceiveFn,
     send_locally: SendLocallyFn,
+    has_messages: HasMessagesFn,
     reset: ResetFn,
     fns: UntypedMessageFns,
 }
@@ -270,6 +271,7 @@ impl ServerMessage {
             send_or_buffer: Self::send_or_buffer_typed::<M, I>,
             receive: Self::receive_typed::<M, I>,
             send_locally: Self::send_locally_typed::<M>,
+            has_messages: Self::has_messages_typed::<M>,
             reset: Self::reset_typed::<M>,
             fns: fns.into(),
         }
@@ -571,6 +573,26 @@ impl ServerMessage {
         }
     }
 
+    /// Returns whether any message waits in `to_messages`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `to_messages` is [`Messages<ToClients<M>>`]
+    /// and this instance was created for `M`.
+    pub(crate) unsafe fn has_messages(&self, to_messages: Ptr) -> bool {
+        unsafe { (self.has_messages)(to_messages) }
+    }
+
+    /// Typed version of [`Self::has_messages`].
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `to_messages` is [`Messages<ToClients<M>>`].
+    unsafe fn has_messages_typed<M: Message>(to_messages: Ptr) -> bool {
+        let to_messages: &Messages<ToClients<M>> = unsafe { to_messages.deref() };
+        !to_messages.is_empty()
+    }
+
     /// Clears queued messages.
     ///
     /// We clear messages while waiting for a connection to ensure clean reconnects.
@@ -670,6 +692,9 @@ type ReceiveFn = unsafe fn(
 
 /// Signature of server message sending functions.
 type SendLocallyFn = unsafe fn(PtrMut, PtrMut);
+
+/// Signature of the function that checks whether [`Messages<ToClients<M>>`] holds anything.
+type HasMessagesFn = unsafe fn(Ptr) -> bool;
 
 /// Signature of server message reset functions.
 type ResetFn = unsafe fn(PtrMut);

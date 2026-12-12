@@ -295,6 +295,14 @@ fn send_locally(
     registry: Res<RemoteMessageRegistry>,
 ) {
     for message in registry.iter_all_server() {
+        let queued = to_messages
+            .get_by_id(message.to_messages_id())
+            .expect("to messages resource should be accessible");
+        // SAFETY: passed pointer was obtained using this message data.
+        if !unsafe { message.has_messages(queued) } {
+            // Nothing to drain or write, so neither resource changes.
+            continue;
+        }
         let to_messages = to_messages
             .get_mut_by_id(message.to_messages_id())
             .expect("to messages resource should be accessible");
