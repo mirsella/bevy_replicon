@@ -154,6 +154,34 @@ fn with_disconnect() {
     );
 }
 
+#[test]
+fn each_event_arrives_once_between_idle_ticks() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((MinimalPlugins, StatesPlugin, RepliconPlugins))
+            .add_client_event::<Test>(Channel::Ordered)
+            .finish();
+    }
+    server_app.init_resource::<EventReader<Test>>();
+    server_app.connect_client(&mut client_app);
+
+    let mut sent = 0;
+    for count in [1, 0, 0, 0, 2, 0, 1, 1, 0] {
+        for _ in 0..count {
+            client_app.world_mut().client_trigger(Test);
+        }
+        sent += count;
+
+        client_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        server_app.update();
+
+        let reader = server_app.world().resource::<EventReader<Test>>();
+        assert_eq!(reader.events.len(), sent);
+    }
+}
+
 #[derive(Deserialize, Event, Serialize, Clone)]
 struct Test;
 

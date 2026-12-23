@@ -37,6 +37,15 @@ impl ServerMessages {
         self.sent_messages.retain(|&(entity, ..)| entity != client);
     }
 
+    /// Returns number of received messages for a channel.
+    pub fn received_count<I: Into<usize>>(&self, channel_id: I) -> usize {
+        let channel_id = channel_id.into();
+        self.received_messages
+            .get(channel_id)
+            .unwrap_or_else(|| panic!("server should have a receive channel with id {channel_id}"))
+            .len()
+    }
+
     /// Returns an iterator over received messages from clients on a channel without consuming them.
     ///
     /// The messages stay in the resource. Intended for tools that need to

@@ -222,7 +222,7 @@ impl ClientMessage {
         self.from_messages_id
     }
 
-    pub(super) fn channel_id(&self) -> usize {
+    pub(crate) fn channel_id(&self) -> usize {
         self.channel_id
     }
 

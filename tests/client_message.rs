@@ -156,6 +156,44 @@ fn with_disconnect() {
     );
 }
 
+#[test]
+fn server_leaves_idle_message_types_unchanged() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((MinimalPlugins, StatesPlugin, RepliconPlugins))
+            .add_client_message::<Test>(Channel::Ordered)
+            .finish();
+    }
+    server_app.connect_client(&mut client_app);
+
+    let changed = |app: &App| {
+        app.world()
+            .get_resource_change_ticks::<Messages<FromClient<Test>>>()
+            .unwrap()
+            .changed
+    };
+    let before = changed(&server_app);
+    for _ in 0..3 {
+        client_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        server_app.update();
+    }
+    assert_eq!(
+        changed(&server_app),
+        before,
+        "receiving should leave message types with nothing received untouched"
+    );
+
+    client_app.world_mut().write_message(Test);
+    client_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    server_app.update();
+
+    let messages = server_app.world().resource::<Messages<FromClient<Test>>>();
+    assert_eq!(messages.len(), 1);
+}
+
 #[derive(Deserialize, Message, Serialize)]
 struct Test;
 
