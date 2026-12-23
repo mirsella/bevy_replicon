@@ -884,25 +884,28 @@ fn collect_changes(
             continue;
         }
 
-        component_storages.clear();
-        component_storages
-            .extend(replicated_archetype.iter_components(archetype, &query, &registry));
-
+        // Most archetypes have nothing to send, so check them before collecting their components.
         if !scan.invalidated
             && !scan.dirty.contains(&replicated_archetype.id)
             && !replicated_archetype.has_pending_replication
             && let Some(last_tick) = scan.last_tick
-            && !component_storages.iter().any(|component| {
-                // SAFETY: these entities belong to the archetype used to resolve the storage.
-                unsafe {
-                    component
-                        .storage
-                        .any_changed(archetype.entities(), last_tick, **change_tick)
-                }
-            })
+            && !replicated_archetype
+                .iter_components(archetype, &query, &registry)
+                .any(|component| {
+                    // SAFETY: these entities belong to the archetype used to resolve the storage.
+                    unsafe {
+                        component
+                            .storage
+                            .any_changed(archetype.entities(), last_tick, **change_tick)
+                    }
+                })
         {
             continue;
         }
+
+        component_storages.clear();
+        component_storages
+            .extend(replicated_archetype.iter_components(archetype, &query, &registry));
 
         let mut has_pending_replication = false;
         for entity in archetype.entities() {

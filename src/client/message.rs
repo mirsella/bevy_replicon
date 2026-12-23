@@ -1,5 +1,5 @@
 use bevy::{
-    ecs::system::{FilteredResourcesMutParamBuilder, FilteredResourcesParamBuilder, ParamBuilder},
+    ecs::system::{FilteredResourcesMutParamBuilder, ParamBuilder},
     prelude::*,
 };
 
@@ -110,9 +110,10 @@ impl Plugin for ClientMessagePlugin {
 
         if registry.has_any_client() {
             let send_fn = (
-                FilteredResourcesParamBuilder::new(|builder| {
+                FilteredResourcesMutParamBuilder::new(|builder| {
                     for message in registry.iter_all_client() {
-                        builder.add_read_by_id(message.messages_id());
+                        // Only read, but the change tick is needed too.
+                        builder.add_write_by_id(message.messages_id());
                     }
                 }),
                 FilteredResourcesMutParamBuilder::new(|builder| {
@@ -258,7 +259,7 @@ impl Plugin for ClientMessagePlugin {
 }
 
 fn send(
-    messages: FilteredResources,
+    mut messages: FilteredResourcesMut,
     mut readers: FilteredResourcesMut,
     mut client_messages: ResMut<ClientMessages>,
     mut storage: ResMut<ReplicationStorage>,
@@ -275,8 +276,12 @@ fn send(
 
     for message in registry.iter_all_client() {
         let messages = messages
-            .get_by_id(message.messages_id())
+            .get_mut_by_id(message.messages_id())
             .expect("messages resource should be accessible");
+        if !messages.is_changed() {
+            // Everything written so far was sent on an earlier run.
+            continue;
+        }
         let reader = readers
             .get_mut_by_id(message.reader_id())
             .expect("message reader resource should be accessible");
@@ -285,7 +290,7 @@ fn send(
         unsafe {
             message.send(
                 &mut ctx,
-                &messages,
+                &messages.as_ref(),
                 reader.into_inner(),
                 &mut client_messages,
             );
@@ -347,6 +352,16 @@ fn receive(
     };
 
     for message in message_registry.iter_all_server() {
+        if client_messages.received_count(message.channel_id()) == 0 {
+            let queue = queues
+                .get_by_id(message.queue_id())
+                .expect("queue resource should be accessible");
+            // SAFETY: passed pointer was obtained using this message data.
+            if unsafe { message.queue_is_empty(queue) } {
+                // Nothing to write, so neither resource changes.
+                continue;
+            }
+        }
         let messages = messages
             .get_mut_by_id(message.messages_id())
             .expect("messages resource should be accessible");
@@ -376,6 +391,10 @@ fn trigger(
         let messages = messages
             .get_mut_by_id(event.message().messages_id())
             .expect("messages resource should be accessible");
+        if !messages.is_changed() {
+            // Drained on an earlier run and empty since.
+            continue;
+        }
         event.trigger(&mut commands, messages.into_inner());
     }
 }
@@ -400,12 +419,16 @@ fn send_locally(
     registry: Res<RemoteMessageRegistry>,
 ) {
     for message in registry.iter_all_client() {
-        let from_messages = from_messages
-            .get_mut_by_id(message.from_messages_id())
-            .expect("from clients messages resource should be accessible");
         let messages = messages
             .get_mut_by_id(message.messages_id())
             .expect("messages resource should be accessible");
+        if !messages.is_changed() {
+            // Drained on an earlier run and empty since.
+            continue;
+        }
+        let from_messages = from_messages
+            .get_mut_by_id(message.from_messages_id())
+            .expect("from clients messages resource should be accessible");
 
         // SAFETY: passed pointers were obtained using this message data.
         unsafe { message.send_locally(from_messages.into_inner(), messages.into_inner()) };

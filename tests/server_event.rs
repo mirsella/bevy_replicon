@@ -200,6 +200,60 @@ fn independent() {
     assert_eq!(independent_reader.events.len(), 1);
 }
 
+#[test]
+fn each_event_arrives_once_between_idle_ticks() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            RepliconPlugins.set(ServerPlugin::new(PostUpdate)),
+        ))
+        .add_server_event::<Test>(Channel::Ordered)
+        .add_server_event::<Independent>(Channel::Ordered)
+        .make_event_independent::<Independent>()
+        .finish();
+        app.init_resource::<EventReader<Test>>()
+            .init_resource::<EventReader<Independent>>();
+    }
+    server_app.connect_client(&mut client_app);
+
+    let mut sent = 0;
+    for count in [1, 0, 0, 0, 2, 0, 1, 1, 0] {
+        for _ in 0..count {
+            server_app.world_mut().server_trigger(ToClients {
+                targets: SendTargets::All,
+                message: Test,
+            });
+            server_app.world_mut().server_trigger(ToClients {
+                targets: SendTargets::All,
+                message: Independent,
+            });
+        }
+        sent += count;
+
+        server_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        client_app.update();
+
+        let world = client_app.world();
+        assert_eq!(world.resource::<EventReader<Test>>().events.len(), sent);
+        assert_eq!(
+            world.resource::<EventReader<Independent>>().events.len(),
+            sent
+        );
+    }
+
+    // Locally sent events trigger on the next update, which the last idle ticks cover.
+    let world = server_app.world();
+    assert_eq!(world.resource::<EventReader<Test>>().events.len(), sent);
+    assert_eq!(
+        world.resource::<EventReader<Independent>>().events.len(),
+        sent
+    );
+}
+
 #[derive(Event, Serialize, Deserialize, Clone)]
 struct Test;
 

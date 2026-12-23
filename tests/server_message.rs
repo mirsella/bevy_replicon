@@ -191,6 +191,57 @@ fn idle_message_types_stay_unchanged() {
 }
 
 #[test]
+fn client_leaves_idle_message_types_unchanged() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            RepliconPlugins.set(ServerPlugin::new(PostUpdate)),
+        ))
+        .add_server_message::<Test>(Channel::Ordered)
+        .finish();
+    }
+
+    server_app.connect_client(&mut client_app);
+    for _ in 0..3 {
+        server_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        client_app.update();
+    }
+
+    let changed = |app: &App| {
+        app.world()
+            .get_resource_change_ticks::<Messages<Test>>()
+            .unwrap()
+            .changed
+    };
+    let before = changed(&client_app);
+    for _ in 0..3 {
+        server_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        client_app.update();
+    }
+    assert_eq!(
+        changed(&client_app),
+        before,
+        "receiving should leave message types with nothing received or queued untouched"
+    );
+
+    server_app.world_mut().write_message(ToClients {
+        targets: SendTargets::All,
+        message: Test,
+    });
+    server_app.update();
+    server_app.exchange_with_client(&mut client_app);
+    client_app.update();
+
+    let messages = client_app.world().resource::<Messages<Test>>();
+    assert_eq!(messages.len(), 1);
+}
+
+#[test]
 fn local_sending() {
     let mut app = App::new();
     app.add_plugins((
