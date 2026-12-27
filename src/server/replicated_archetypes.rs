@@ -5,6 +5,7 @@ use bevy::{
         archetype::{Archetype, ArchetypeGeneration, ArchetypeId, Archetypes},
         change_detection::Tick,
         component::{ComponentId, StorageType},
+        storage::TableId,
     },
     platform::collections::HashMap,
     prelude::*,
@@ -50,7 +51,7 @@ impl ReplicatedArchetypes {
             .filter(|archetype| archetype.contains(self.marker_id))
         {
             trace!("marking `{:?}` as replicated", archetype.id());
-            let mut replicated_archetype = ReplicatedArchetype::new(archetype.id());
+            let mut replicated_archetype = ReplicatedArchetype::new(archetype);
             for rule in rules.iter().filter(|rule| rule.matches(archetype)) {
                 for &component in &rule.components {
                     // Since rules are sorted by priority,
@@ -114,6 +115,9 @@ pub(super) struct ReplicatedArchetype {
     /// Associated archetype ID.
     pub(super) id: ArchetypeId,
 
+    /// Table of the archetype, kept here to pass over empty ones without reading the archetype.
+    pub(super) table_id: TableId,
+
     /// Components marked as replicated.
     pub(super) components: Vec<(ComponentRule, StorageType)>,
 
@@ -122,9 +126,10 @@ pub(super) struct ReplicatedArchetype {
 }
 
 impl ReplicatedArchetype {
-    fn new(id: ArchetypeId) -> Self {
+    fn new(archetype: &Archetype) -> Self {
         Self {
-            id,
+            id: archetype.id(),
+            table_id: archetype.table_id(),
             components: Default::default(),
             has_pending_replication: true,
         }

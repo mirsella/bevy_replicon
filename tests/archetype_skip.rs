@@ -730,6 +730,71 @@ fn emptied_archetype_replicates_new_entity() {
 }
 
 #[test]
+fn moves_through_emptied_archetypes() {
+    let mut server_app = App::new();
+    let mut client_app = App::new();
+    for app in [&mut server_app, &mut client_app] {
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            RepliconPlugins.set(ServerPlugin::new(PostUpdate)),
+        ))
+        .replicate::<A>()
+        .replicate::<B>()
+        .replicate::<SparseSet>()
+        .finish();
+    }
+
+    server_app.connect_client(&mut client_app);
+
+    // Nothing else is replicated, so every move leaves an empty archetype behind. Those that
+    // differ only in `SparseSet` share a table, which holds the entity before and after.
+    let server_entity = server_app.world_mut().spawn((Replicated, A(0))).id();
+    let moves: [fn(&mut EntityWorldMut); 6] = [
+        |entity| _ = entity.insert(B(1)),
+        |entity| _ = entity.insert(SparseSet(2)),
+        |entity| _ = entity.remove::<B>(),
+        |entity| _ = entity.insert(B(3)),
+        |entity| _ = entity.remove::<SparseSet>(),
+        |entity| _ = entity.remove::<B>(),
+    ];
+    let values = |entity: EntityRef| {
+        (
+            entity.get::<A>().map(|a| a.0),
+            entity.get::<B>().map(|b| b.0),
+            entity.get::<SparseSet>().map(|s| s.0),
+        )
+    };
+
+    // The second round returns to archetypes that were passed over while they were empty.
+    for (index, move_entity) in moves.iter().chain(&moves).enumerate() {
+        for _ in 0..4 {
+            server_app.update();
+            server_app.exchange_with_client(&mut client_app);
+            client_app.update();
+            server_app.exchange_with_client(&mut client_app);
+        }
+
+        let mut entity = server_app.world_mut().entity_mut(server_entity);
+        entity.get_mut::<A>().unwrap().0 += 1;
+        move_entity(&mut entity);
+
+        server_app.update();
+        server_app.exchange_with_client(&mut client_app);
+        client_app.update();
+        server_app.exchange_with_client(&mut client_app);
+
+        let entity_map = client_app.world().resource::<ServerEntityMap>();
+        let client_entity = *entity_map.to_client().get(&server_entity).unwrap();
+        assert_eq!(
+            values(client_app.world().entity(client_entity)),
+            values(server_app.world().entity(server_entity)),
+            "after move {index}"
+        );
+    }
+}
+
+#[test]
 fn sparse_set_storage() {
     let mut server_app = App::new();
     let mut client_app = App::new();
