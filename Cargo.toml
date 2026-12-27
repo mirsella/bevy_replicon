@@ -144,6 +144,10 @@ name = "insertion"
 required-features = ["client", "server"]
 
 [[test]]
+name = "random_changes"
+required-features = ["client", "server"]
+
+[[test]]
 name = "removal"
 required-features = ["client", "server"]
 
