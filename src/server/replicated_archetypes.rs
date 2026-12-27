@@ -76,6 +76,8 @@ impl ReplicatedArchetypes {
                     .same_update_marker_index(rule.id)
                     .unwrap_or(usize::MAX)
             });
+            // Archetypes are never removed, so spare room would stay for good.
+            replicated_archetype.components.shrink_to_fit();
 
             self.ids_map.insert(archetype.id(), self.list.len());
             self.list.push(replicated_archetype);
