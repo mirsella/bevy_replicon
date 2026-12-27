@@ -3,6 +3,7 @@ use core::mem;
 use bevy::{
     ecs::{
         archetype::{Archetype, ArchetypeGeneration, ArchetypeId, Archetypes},
+        change_detection::Tick,
         component::{ComponentId, StorageType},
     },
     platform::collections::HashMap,
@@ -149,6 +150,22 @@ impl ReplicatedArchetype {
                 component_id,
                 storage,
             }
+        })
+    }
+
+    /// Returns whether any replicated component may have changed in this archetype since `last_run`.
+    pub(super) fn may_have_changed(
+        &self,
+        archetype: &Archetype,
+        query: &ReplicationQuery,
+        last_run: Tick,
+        this_run: Tick,
+    ) -> bool {
+        debug_assert_eq!(self.id, archetype.id());
+
+        self.components.iter().any(|&(rule, storage)| {
+            // SAFETY: component and storage were obtained from this archetype.
+            unsafe { query.may_have_changed(archetype, storage, rule.id, last_run, this_run) }
         })
     }
 
