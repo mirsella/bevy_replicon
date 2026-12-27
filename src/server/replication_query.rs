@@ -1,6 +1,6 @@
 use bevy::{
     ecs::{
-        archetype::ArchetypeEntity,
+        archetype::{Archetype, ArchetypeEntity},
         change_detection::{ComponentTicks, Tick},
         component::{ComponentId, StorageType},
         query::{FilteredAccess, FilteredAccessSet},
@@ -48,6 +48,44 @@ impl<'w> ReplicationQuery<'w, '_> {
         Some(**priority)
     }
 
+    /// Returns whether a component may have changed for any entity of an archetype since `last_run`.
+    ///
+    /// Compares the whole column of a table, so another archetype in the same table can also
+    /// cause a `true`.
+    ///
+    /// # Safety
+    ///
+    /// The component must be present in this archetype, have the specified storage type, and be previously marked for replication.
+    pub(super) unsafe fn may_have_changed(
+        &self,
+        archetype: &Archetype,
+        storage: StorageType,
+        component_id: ComponentId,
+        last_run: Tick,
+        this_run: Tick,
+    ) -> bool {
+        debug_assert!(self.state.component_access.access().has_read(component_id));
+
+        // SAFETY: caller ensured the component is replicated, so nothing else writes to its ticks.
+        let storages = unsafe { self.world.storages() };
+        match storage {
+            StorageType::Table => unsafe {
+                let table = storages.tables.get(archetype.table_id()).unwrap_unchecked();
+                let ticks = table
+                    .get_changed_ticks_slice_for(component_id)
+                    .unwrap_unchecked();
+                Tick::any_newer_than(ticks, last_run, this_run)
+            },
+            StorageType::SparseSet => unsafe {
+                let sparse_set = storages.sparse_sets.get(component_id).unwrap_unchecked();
+                archetype.entities().iter().any(|entity| {
+                    let ticks = sparse_set.get_ticks(entity.id()).unwrap_unchecked();
+                    ticks.is_changed(last_run, this_run)
+                })
+            },
+        }
+    }
+
     /// Returns component storage for reuse across entities in an archetype.
     ///
     /// # Safety
@@ -85,31 +123,6 @@ pub(super) enum ComponentStorage<'w> {
 }
 
 impl<'w> ComponentStorage<'w> {
-    /// Returns whether this component changed for any of `entities` since `last_run`.
-    ///
-    /// # Safety
-    ///
-    /// All entities must belong to the archetype used to obtain this storage.
-    pub(super) unsafe fn any_changed(
-        self,
-        entities: &[ArchetypeEntity],
-        last_run: Tick,
-        this_run: Tick,
-    ) -> bool {
-        match self {
-            ComponentStorage::Table(column) => entities.iter().any(|entity| {
-                // SAFETY: entities belong to the archetype this column was resolved for.
-                let ticks = unsafe { column.get_ticks_unchecked(entity.table_row()) };
-                ticks.is_changed(last_run, this_run)
-            }),
-            ComponentStorage::SparseSet(sparse_set) => entities.iter().any(|entity| {
-                // SAFETY: entities belong to the archetype containing this component.
-                let ticks = unsafe { sparse_set.get_ticks(entity.id()).unwrap_unchecked() };
-                ticks.is_changed(last_run, this_run)
-            }),
-        }
-    }
-
     /// Extracts the component as [`Ptr`] with its ticks.
     ///
     /// # Safety
