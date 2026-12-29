@@ -48,6 +48,13 @@ impl<'w> ReplicationQuery<'w, '_> {
         Some(**priority)
     }
 
+    /// Returns whether a table holds any entities, without reading the table.
+    pub(super) fn is_table_occupied(&self, table_id: TableId) -> bool {
+        // SAFETY: reads only which tables hold entities, never component data.
+        let storages = unsafe { self.world.storages() };
+        storages.tables.is_occupied(table_id)
+    }
+
     /// Returns whether a component may have changed for any entity of an archetype since `last_run`.
     ///
     /// Compares the whole column of a table, so another archetype in the same table can also

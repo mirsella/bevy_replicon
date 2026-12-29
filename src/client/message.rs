@@ -1,5 +1,5 @@
 use bevy::{
-    ecs::system::{FilteredResourcesMutParamBuilder, ParamBuilder},
+    ecs::system::{FilteredResourcesMutParamBuilder, FilteredResourcesParamBuilder, ParamBuilder},
     prelude::*,
 };
 
@@ -110,10 +110,9 @@ impl Plugin for ClientMessagePlugin {
 
         if registry.has_any_client() {
             let send_fn = (
-                FilteredResourcesMutParamBuilder::new(|builder| {
+                FilteredResourcesParamBuilder::new(|builder| {
                     for message in registry.iter_all_client() {
-                        // Only read, but the change tick is needed too.
-                        builder.add_write_by_id(message.messages_id());
+                        builder.add_read_by_id(message.messages_id());
                     }
                 }),
                 FilteredResourcesMutParamBuilder::new(|builder| {
@@ -259,7 +258,7 @@ impl Plugin for ClientMessagePlugin {
 }
 
 fn send(
-    mut messages: FilteredResourcesMut,
+    messages: FilteredResources,
     mut readers: FilteredResourcesMut,
     mut client_messages: ResMut<ClientMessages>,
     mut storage: ResMut<ReplicationStorage>,
@@ -275,13 +274,17 @@ fn send(
     };
 
     for message in registry.iter_all_client() {
-        let messages = messages
-            .get_mut_by_id(message.messages_id())
-            .expect("messages resource should be accessible");
-        if !messages.is_changed() {
+        let id = message.messages_id();
+        if !messages
+            .is_changed_by_id(id)
+            .expect("messages resource should be accessible")
+        {
             // Everything written so far was sent on an earlier run.
             continue;
         }
+        let messages = messages
+            .get_by_id(id)
+            .expect("messages resource should be accessible");
         let reader = readers
             .get_mut_by_id(message.reader_id())
             .expect("message reader resource should be accessible");
@@ -290,7 +293,7 @@ fn send(
         unsafe {
             message.send(
                 &mut ctx,
-                &messages.as_ref(),
+                &messages,
                 reader.into_inner(),
                 &mut client_messages,
             );
@@ -388,13 +391,17 @@ fn trigger(
     registry: Res<RemoteMessageRegistry>,
 ) {
     for event in registry.iter_server_events() {
-        let messages = messages
-            .get_mut_by_id(event.message().messages_id())
-            .expect("messages resource should be accessible");
-        if !messages.is_changed() {
+        let id = event.message().messages_id();
+        if !messages
+            .is_changed_by_id(id)
+            .expect("messages resource should be accessible")
+        {
             // Drained on an earlier run and empty since.
             continue;
         }
+        let messages = messages
+            .get_mut_by_id(id)
+            .expect("messages resource should be accessible");
         event.trigger(&mut commands, messages.into_inner());
     }
 }
@@ -419,13 +426,17 @@ fn send_locally(
     registry: Res<RemoteMessageRegistry>,
 ) {
     for message in registry.iter_all_client() {
-        let messages = messages
-            .get_mut_by_id(message.messages_id())
-            .expect("messages resource should be accessible");
-        if !messages.is_changed() {
+        let id = message.messages_id();
+        if !messages
+            .is_changed_by_id(id)
+            .expect("messages resource should be accessible")
+        {
             // Drained on an earlier run and empty since.
             continue;
         }
+        let messages = messages
+            .get_mut_by_id(id)
+            .expect("messages resource should be accessible");
         let from_messages = from_messages
             .get_mut_by_id(message.from_messages_id())
             .expect("from clients messages resource should be accessible");

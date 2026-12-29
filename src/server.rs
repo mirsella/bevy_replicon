@@ -874,13 +874,16 @@ fn collect_changes(
     let mut component_storages: SmallVec<[ComponentMetadata; 8]> = SmallVec::new();
 
     for replicated_archetype in replicated_archetypes.iter_mut() {
+        // Archetypes are never removed, so most replicated ones are empty after a few spawns.
+        if !query.is_table_occupied(replicated_archetype.table_id) {
+            continue;
+        }
+
         // SAFETY: all IDs from replicated archetypes obtained from real archetypes.
         let archetype = unsafe { archetypes.get(replicated_archetype.id).unwrap_unchecked() };
 
-        // Archetypes are never removed, so most replicated ones are empty after a few spawns.
-        // A pass over no entities would only clear the pending flag.
+        // Archetypes can share a table, so this one may still be empty.
         if archetype.is_empty() {
-            replicated_archetype.has_pending_replication = false;
             continue;
         }
 

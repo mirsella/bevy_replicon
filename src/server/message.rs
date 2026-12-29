@@ -1,5 +1,5 @@
 use bevy::{
-    ecs::system::{FilteredResourcesMutParamBuilder, ParamBuilder},
+    ecs::system::{FilteredResourcesMutParamBuilder, FilteredResourcesParamBuilder, ParamBuilder},
     prelude::*,
 };
 
@@ -124,10 +124,9 @@ impl Plugin for ServerMessagePlugin {
 
         if registry.has_any_server() {
             let send_or_buffer_fn = (
-                FilteredResourcesMutParamBuilder::new(|builder| {
+                FilteredResourcesParamBuilder::new(|builder| {
                     for message in registry.iter_all_server() {
-                        // Only read, but the change tick is needed too.
-                        builder.add_write_by_id(message.to_messages_id());
+                        builder.add_read_by_id(message.to_messages_id());
                     }
                 }),
                 ParamBuilder,
@@ -176,7 +175,7 @@ impl Plugin for ServerMessagePlugin {
 }
 
 fn send_or_buffer(
-    mut to_messages: FilteredResourcesMut,
+    to_messages: FilteredResources,
     mut server_messages: ResMut<ServerMessages>,
     mut message_buffer: ResMut<MessageBuffer>,
     mut storage: ResMut<ReplicationStorage>,
@@ -191,19 +190,23 @@ fn send_or_buffer(
     };
 
     for message in message_registry.iter_all_server() {
-        let to_messages = to_messages
-            .get_mut_by_id(message.to_messages_id())
-            .expect("to clients messages resource should be accessible");
-        if !to_messages.is_changed() {
+        let id = message.to_messages_id();
+        if !to_messages
+            .is_changed_by_id(id)
+            .expect("to clients messages resource should be accessible")
+        {
             // Everything written so far was sent on an earlier run.
             continue;
         }
+        let to_messages = to_messages
+            .get_by_id(id)
+            .expect("to clients messages resource should be accessible");
 
         // SAFETY: passed pointer was obtained using this message data.
         unsafe {
             message.send_or_buffer(
                 &mut ctx,
-                &to_messages.as_ref(),
+                &to_messages,
                 &mut server_messages,
                 &clients,
                 &mut message_buffer,
@@ -275,13 +278,17 @@ fn trigger(
     registry: Res<RemoteMessageRegistry>,
 ) {
     for event in registry.iter_client_events() {
-        let from_messages = from_messages
-            .get_mut_by_id(event.message().from_messages_id())
-            .expect("from clients messages resource should be accessible");
-        if !from_messages.is_changed() {
+        let id = event.message().from_messages_id();
+        if !from_messages
+            .is_changed_by_id(id)
+            .expect("from clients messages resource should be accessible")
+        {
             // Drained on an earlier run and empty since.
             continue;
         }
+        let from_messages = from_messages
+            .get_mut_by_id(id)
+            .expect("from clients messages resource should be accessible");
         // SAFETY: passed pointer was obtained using this message data.
         unsafe { event.trigger(&mut commands, from_messages.into_inner()) };
     }
@@ -307,13 +314,17 @@ fn send_locally(
     registry: Res<RemoteMessageRegistry>,
 ) {
     for message in registry.iter_all_server() {
-        let to_messages = to_messages
-            .get_mut_by_id(message.to_messages_id())
-            .expect("to messages resource should be accessible");
-        if !to_messages.is_changed() {
+        let id = message.to_messages_id();
+        if !to_messages
+            .is_changed_by_id(id)
+            .expect("to messages resource should be accessible")
+        {
             // Drained on an earlier run and empty since.
             continue;
         }
+        let to_messages = to_messages
+            .get_mut_by_id(id)
+            .expect("to messages resource should be accessible");
         let messages = messages
             .get_mut_by_id(message.messages_id())
             .expect("messages resource should be accessible");
